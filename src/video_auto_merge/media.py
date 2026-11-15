@@ -223,7 +223,11 @@ def Mux(ffmpeg_path: pathlib.PurePath,
   cmd += ['-map', '0']
   for n in range(len(extra_inputs)):
     cmd += ['-map', str(n + 1)]
-  cmd += ['-c', 'copy', str(output_path)]
+  cmd += [
+      '-c', 'copy', '-max_interleave_delta', '0', '-cues_to_front', '1',
+      '-write_crc32', '1', '-movflags', '+faststart',
+      str(output_path)
+  ]
   with tempfile.TemporaryFile() as stderr:
     proc = subprocess.run(cmd, stderr=stderr, check=False)
     _Check(proc.returncode, stderr, 'ffmpeg mux')
