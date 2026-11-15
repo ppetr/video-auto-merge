@@ -128,6 +128,14 @@ def _BuildParser() -> argparse.ArgumentParser:
       default=audio.DEFAULT_CROSSFADE_S * 1000,
       help='crossfade length at every cut (default: %(default)s)')
   merge_parser.add_argument(
+      '--right-stretch',
+      type=float,
+      default=1.0,
+      help='lengthen the right audio and subtitles by this factor, e.g. '
+      '1.0427 (25/23.976) when the right video is sped up from 23.976 to '
+      '25 fps; the audio is resampled, so its pitch drops back too '
+      '(default: %(default)s)')
+  merge_parser.add_argument(
       '--min-match',
       type=float,
       default=plan.DEFAULT_MIN_MATCH_S,
@@ -165,6 +173,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         right_subtitles=([] if args.no_subtitles else args.right_subtitles),
         fallback_stream=args.fallback,
         crossfade_s=args.crossfade_ms / 1000,
+        right_stretch=args.right_stretch,
         min_match_s=args.min_match,
         ffmpeg_path=args.ffmpeg,
         ffprobe_path=args.ffprobe)

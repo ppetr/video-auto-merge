@@ -22,6 +22,7 @@ curves), so the output has exactly the length of the plan and every
 sample stays at its position on the left timeline.
 """
 import dataclasses
+import math
 from typing import Iterator, List
 
 import numpy as np
@@ -30,6 +31,10 @@ from video_auto_merge import plan
 
 DEFAULT_CROSSFADE_S = 0.02
 DEFAULT_CHUNK_S = 1.0
+
+
+class ReadBackError(ValueError):
+  """A source was asked for samples it has already discarded."""
 
 
 class SampleSource:
@@ -58,7 +63,8 @@ class ArraySource(SampleSource):
 class StreamSource(SampleSource):
   """A source fed by an iterator of consecutive `(samples, channels)` chunks
   (e.g. a decoder pipe). Reads must move forward; going back is possible
-  only by `keep` samples before the furthest start requested so far."""
+  only by `keep` samples before the furthest start requested so far, further
+  back raises `ReadBackError`."""
 
   def __init__(self, chunks: Iterator[np.ndarray], channels: int, keep: int):
     self._chunks = chunks
@@ -84,8 +90,10 @@ class StreamSource(SampleSource):
     if end <= lo:
       return out
     if lo < self._start:
-      raise ValueError(f'cannot read back to {lo}, buffer starts at '
-                       f'{self._start}')
+      raise ReadBackError(
+          f'cannot read back to sample {lo}, the stream was already read '
+          f'to {self._start}: the plan jumps back in the source audio (a '
+          f'different frame rate of the videos? see --right-stretch)')
     while self._end < end and not self._eof:
       try:
         chunk = next(self._chunks)
@@ -99,6 +107,43 @@ class StreamSource(SampleSource):
     if hi > lo:
       out[lo - start:hi - start] = self._buffer[lo - self._start:hi -
                                                 self._start]
+    return out
+
+
+_STRETCH_HALF_TAPS = 16
+_KAISER_BETA = 8.0
+
+
+class StretchedSource(SampleSource):
+  """`source` lengthened by `factor` (> 0) with windowed-sinc resampling, so
+  sample `n` here is sample `n / factor` of `source`. Pitch changes along
+  with the speed."""
+
+  def __init__(self, source: SampleSource, factor: float):
+    self._source = source
+    self._factor = factor
+    self._cutoff = min(1.0, factor)
+    self._half = math.ceil(_STRETCH_HALF_TAPS / self._cutoff)
+
+  def _Weights(self, x: np.ndarray) -> np.ndarray:
+    inside = np.clip(1 - (x / self._half)**2, 0.0, None)
+    window = np.i0(_KAISER_BETA * np.sqrt(inside)) / np.i0(_KAISER_BETA)
+    return self._cutoff * np.sinc(self._cutoff * x) * window
+
+  def Read(self, start: int, end: int) -> np.ndarray:
+    pos = np.arange(start, end, dtype=np.float64) / self._factor
+    first = int(np.floor(pos[0])) - self._half + 1 if len(pos) else 0
+    last = int(np.floor(pos[-1])) + self._half + 1 if len(pos) else 0
+    src = self._source.Read(first, last)
+    out = np.zeros((end - start, src.shape[1]), dtype=np.float32)
+    taps = np.arange(-self._half + 1, self._half + 1)
+    step = 2048
+    for lo in range(0, len(pos), step):
+      p = pos[lo:lo + step]
+      base = np.floor(p).astype(np.int64)
+      x = p[:, None] - (base[:, None] + taps[None, :])
+      idx = (base[:, None] + taps[None, :]) - first
+      out[lo:lo + step] = np.einsum('nt,ntc->nc', self._Weights(x), src[idx])
     return out
 
 

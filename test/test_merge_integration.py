@@ -115,6 +115,20 @@ def test_merge_places_right_audio_and_fills_the_gap(videos, alignment,
     assert _dominant_hz(pcm, start, end) == pytest.approx(hz, abs=40)
 
 
+def test_merge_right_stretch_lowers_right_pitch_not_fallback(
+    videos, alignment, tmp_path):
+  left, right = videos
+  output = tmp_path / 'merged.mkv'
+
+  merge.Merge(left, right, alignment, output, right_stretch=1.05)
+
+  pcm = np.concatenate(list(media.DecodePcm('ffmpeg', output, 2, RATE, 1)))
+  assert len(pcm) == pytest.approx(4.0 * RATE, abs=0.1 * RATE)
+  assert _dominant_hz(pcm, 0.2, 1.4) == pytest.approx(880 / 1.05, abs=15)
+  assert _dominant_hz(pcm, 1.75, 2.25) == pytest.approx(220, abs=10)
+  assert _dominant_hz(pcm, 2.6, 3.9) == pytest.approx(1760 / 1.05, abs=15)
+
+
 def test_merge_rejects_unknown_right_stream(videos, alignment, tmp_path):
   left, right = videos
   with pytest.raises(ValueError, match='no audio streams'):

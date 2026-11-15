@@ -84,7 +84,9 @@ stream (`--fallback INDEX` picks another), parts only in the right video
 are dropped, every audio cut is crossfaded (`--crossfade-ms`).
 `--right-audio INDEX` (repeatable) selects which right audio streams to
 attach, `--right-subtitles INDEX` and `--no-subtitles` do the same for
-subtitles (image-based ones are skipped). Design and open items:
+subtitles (image-based ones are skipped). `--right-stretch F` lengthens the
+right audio (resampled) and subtitles by `F`, e.g. `1.0427` (25/23.976) for
+a right video sped up from 23.976 to 25 fps. Design and open items:
 [docs/merge_design.md](docs/merge_design.md).
 
 ## Requirements

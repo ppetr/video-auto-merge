@@ -137,8 +137,42 @@ def test_stream_source_cannot_go_back_beyond_keep():
   stream = audio.StreamSource(iter(np.array_split(data, 10)), 1, keep=10)
   stream.Read(500, 600)
   stream.Read(495, 520)
-  with pytest.raises(ValueError):
+  with pytest.raises(audio.ReadBackError):
     stream.Read(100, 200)
+
+
+def test_stretched_source_resamples_a_sine():
+  rate, factor = 8000, 25 / 23.976
+  t = np.arange(rate * 2) / rate
+  data = np.sin(2 * np.pi * 440 * t).astype(np.float32)[:, None]
+  stretched = audio.StretchedSource(audio.ArraySource(data), factor)
+  out = stretched.Read(2000, 10000)
+  n = np.arange(2000, 10000)
+  expected = np.sin(2 * np.pi * 440 * n / factor / rate)
+  np.testing.assert_allclose(out[:, 0], expected, atol=2e-3)
+
+
+def test_stretched_source_shortens_a_sine():
+  rate, factor = 8000, 23.976 / 25
+  t = np.arange(rate * 2) / rate
+  data = np.sin(2 * np.pi * 440 * t).astype(np.float32)[:, None]
+  out = audio.StretchedSource(audio.ArraySource(data), factor).Read(2000, 9000)
+  n = np.arange(2000, 9000)
+  np.testing.assert_allclose(out[:, 0],
+                             np.sin(2 * np.pi * 440 * n / factor / rate),
+                             atol=2e-3)
+
+
+def test_stretched_source_works_over_a_stream():
+  data = np.random.default_rng(1).standard_normal((3000, 2)).astype(np.float32)
+  factor = 1.05
+  direct = audio.StretchedSource(audio.ArraySource(data), factor)
+  stream = audio.StretchedSource(
+      audio.StreamSource(iter(np.array_split(data, 9)), 2, keep=100), factor)
+  for start, end in [(0, 500), (400, 1200), (1200, 2500)]:
+    np.testing.assert_allclose(stream.Read(start, end),
+                               direct.Read(start, end),
+                               atol=1e-6)
 
 
 def test_assembly_with_stream_sources_equals_array_sources():
