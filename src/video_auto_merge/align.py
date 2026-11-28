@@ -25,7 +25,7 @@ import hashlib
 import json
 import logging
 import pathlib
-from typing import List
+from typing import List, Optional
 
 import numpy as np
 import numpy.typing as npt
@@ -98,6 +98,21 @@ async def _EnsureSignatures(ffmpeg_path: pathlib.PurePath,
   return xml_paths
 
 
+def CachedAlignment(
+    cache_dir: pathlib.Path, left_video: pathlib.PurePath,
+    right_video: pathlib.PurePath,
+    params: frame_dp_align.FrameDpParams) -> Optional[VideoAlignment]:
+  """The alignment stored in `cache_dir` by `AlignVideos`, or None when it is
+  missing or older than either video."""
+  cache_path = AlignmentCachePath(cache_dir, left_video, right_video, params)
+  if cache_path.exists() and cache_path.stat().st_mtime >= max(
+      pathlib.Path(left_video).stat().st_mtime,
+      pathlib.Path(right_video).stat().st_mtime):
+    _LOG.info('Reusing cached alignment %s', cache_path)
+    return _LoadAlignment(cache_path)
+  return None
+
+
 def AlignVideos(
     left_video: pathlib.PurePath,
     right_video: pathlib.PurePath,
@@ -117,13 +132,12 @@ def AlignVideos(
   """
   left_video = pathlib.Path(left_video)
   right_video = pathlib.Path(right_video)
+  cached = CachedAlignment(pathlib.Path(cache_dir), left_video, right_video,
+                           params)
+  if cached is not None:
+    return cached
   cache_path = AlignmentCachePath(pathlib.Path(cache_dir), left_video,
                                   right_video, params)
-  if cache_path.exists() and cache_path.stat().st_mtime >= max(
-      left_video.stat().st_mtime,
-      right_video.stat().st_mtime):
-    _LOG.info('Reusing cached alignment %s', cache_path)
-    return _LoadAlignment(cache_path)
   left_xml, right_xml = asyncio.run(
       _EnsureSignatures(ffmpeg_path, [left_video, right_video],
                         pathlib.Path(cache_dir), list(pre_input_args)))
