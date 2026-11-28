@@ -13,7 +13,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-"""Command-line interface: `video-auto-merge align|merge LEFT RIGHT`."""
+"""Command-line interface: `video-auto-merge align|merge|batch`."""
 import argparse
 import logging
 import os
@@ -23,12 +23,17 @@ from typing import List, Optional
 
 from video_auto_merge import align
 from video_auto_merge import audio
+from video_auto_merge import batch
+from video_auto_merge import episodes
 from video_auto_merge import frame_dp_align
 from video_auto_merge import merge
 from video_auto_merge import plan
 from video_auto_merge import report
 
 _NO_HWACCEL = 'none'
+# --color value -> force on / force off / decide by terminal and environment
+_COLOR_MODES = {'auto': None, 'always': True, 'never': False}
+_LOG = logging.getLogger(__name__)
 
 
 def _DefaultCacheDir() -> pathlib.Path:
@@ -37,9 +42,13 @@ def _DefaultCacheDir() -> pathlib.Path:
 
 
 def _AddAlignmentArguments(parser: argparse.ArgumentParser) -> None:
-  defaults = frame_dp_align.FrameDpParams()
   parser.add_argument('left', type=pathlib.Path, help='left video')
   parser.add_argument('right', type=pathlib.Path, help='right video')
+  _AddAlignmentOptions(parser)
+
+
+def _AddAlignmentOptions(parser: argparse.ArgumentParser) -> None:
+  defaults = frame_dp_align.FrameDpParams()
   parser.add_argument(
       '--cache-dir',
       type=pathlib.Path,
@@ -64,6 +73,54 @@ def _AddAlignmentArguments(parser: argparse.ArgumentParser) -> None:
                       type=float,
                       default=defaults.c1,
                       help='per-frame cost of a jump (default: %(default)s)')
+
+
+def _AddMergeOptions(parser: argparse.ArgumentParser) -> None:
+  parser.add_argument(
+      '--right-audio',
+      type=int,
+      action='append',
+      metavar='INDEX',
+      help='stream index of a right audio stream to attach (repeatable; '
+      'default: all)')
+  parser.add_argument(
+      '--right-subtitles',
+      type=int,
+      action='append',
+      metavar='INDEX',
+      help='stream index of a right text subtitle stream to attach '
+      '(repeatable; default: all text subtitles)')
+  parser.add_argument('--no-subtitles',
+                      action='store_true',
+                      help='do not attach any subtitles')
+  parser.add_argument(
+      '--fallback',
+      type=int,
+      metavar='INDEX',
+      help='stream index of the left audio stream filling the gaps '
+      '(default: its first audio stream)')
+  parser.add_argument(
+      '--crossfade-ms',
+      type=float,
+      default=audio.DEFAULT_CROSSFADE_S * 1000,
+      help='crossfade length at every cut (default: %(default)s)')
+  parser.add_argument(
+      '--right-stretch',
+      type=float,
+      default=1.0,
+      help='lengthen the right audio and subtitles by this factor, e.g. '
+      '1.0427 (25/23.976) when the right video is sped up from 23.976 to '
+      '25 fps; the audio is resampled, so its pitch drops back too '
+      '(default: %(default)s)')
+  parser.add_argument(
+      '--min-match',
+      type=float,
+      default=plan.DEFAULT_MIN_MATCH_S,
+      help='matched blocks shorter than this many seconds are taken from '
+      'the fall-back (default: %(default)s)')
+  parser.add_argument('--ffprobe',
+                      default='ffprobe',
+                      help='ffprobe binary (default: %(default)s)')
 
 
 def _BuildParser() -> argparse.ArgumentParser:
@@ -99,52 +156,90 @@ def _BuildParser() -> argparse.ArgumentParser:
       'audio cut is crossfaded.')
   _AddAlignmentArguments(merge_parser)
   merge_parser.add_argument('output', type=pathlib.Path, help='output file')
-  merge_parser.add_argument(
-      '--right-audio',
+  _AddMergeOptions(merge_parser)
+
+  batch_parser = commands.add_parser(
+      'batch',
+      help='merge all matching episodes of two directories',
+      description='Finds the episodes (S01E02 or 1x02 in the file name) of '
+      'two directories, pairs them by number and merges each pair as `merge` '
+      'does, writing LEFT_DIR\'s file name with an .mkv suffix into '
+      'OUTPUT_DIR. Computing signatures and muxing of several episodes run '
+      'in parallel, the alignments one at a time on the GPU. Files that '
+      'cannot be paired reliably are only reported.')
+  batch_parser.add_argument('left_dir', type=pathlib.Path, help='left videos')
+  batch_parser.add_argument('right_dir', type=pathlib.Path, help='right videos')
+  batch_parser.add_argument('output_dir',
+                            type=pathlib.Path,
+                            help='where the merged videos are written')
+  _AddAlignmentOptions(batch_parser)
+  _AddMergeOptions(batch_parser)
+  batch_parser.add_argument(
+      '--cpus',
       type=int,
-      action='append',
-      metavar='INDEX',
-      help='stream index of a right audio stream to attach (repeatable; '
-      'default: all)')
-  merge_parser.add_argument(
-      '--right-subtitles',
+      default=os.cpu_count() or 1,
+      help='CPU core budget of all running tasks (default: %(default)s)')
+  batch_parser.add_argument(
+      '--memory-mb',
       type=int,
-      action='append',
-      metavar='INDEX',
-      help='stream index of a right text subtitle stream to attach '
-      '(repeatable; default: all text subtitles)')
-  merge_parser.add_argument('--no-subtitles',
+      default=batch.DefaultMemoryMb(),
+      help='memory budget of all running tasks in MB (default: 80%% of '
+      'physical memory = %(default)s)')
+  batch_parser.add_argument(
+      '--vram-mb',
+      type=int,
+      default=batch.DefaultVramMb(),
+      help='GPU memory budget of the alignment and of hardware-decoding '
+      'signatures in MB (default: 90%% of the first GPU, none if unreadable: '
+      '%(default)s)')
+  batch_parser.add_argument(
+      '--color',
+      choices=tuple(_COLOR_MODES),
+      default='auto',
+      help='colour the plan and the summary (auto: on a terminal, unless '
+      'NO_COLOR is set; default: %(default)s)')
+  batch_parser.add_argument('--dry-run',
                             action='store_true',
-                            help='do not attach any subtitles')
-  merge_parser.add_argument(
-      '--fallback',
-      type=int,
-      metavar='INDEX',
-      help='stream index of the left audio stream filling the gaps '
-      '(default: its first audio stream)')
-  merge_parser.add_argument(
-      '--crossfade-ms',
-      type=float,
-      default=audio.DEFAULT_CROSSFADE_S * 1000,
-      help='crossfade length at every cut (default: %(default)s)')
-  merge_parser.add_argument(
-      '--right-stretch',
-      type=float,
-      default=1.0,
-      help='lengthen the right audio and subtitles by this factor, e.g. '
-      '1.0427 (25/23.976) when the right video is sped up from 23.976 to '
-      '25 fps; the audio is resampled, so its pitch drops back too '
-      '(default: %(default)s)')
-  merge_parser.add_argument(
-      '--min-match',
-      type=float,
-      default=plan.DEFAULT_MIN_MATCH_S,
-      help='matched blocks shorter than this many seconds are taken from '
-      'the fall-back (default: %(default)s)')
-  merge_parser.add_argument('--ffprobe',
-                            default='ffprobe',
-                            help='ffprobe binary (default: %(default)s)')
+                            help='only print what would be done')
+  batch_parser.add_argument('--force',
+                            action='store_true',
+                            help='redo episodes whose output already exists')
   return parser
+
+
+def _RunBatch(args: argparse.Namespace, pre_input_args: List[str]) -> int:
+  pairing = episodes.PairDirectories(args.left_dir, args.right_dir)
+  jobs = batch.PlanJobs(pairing, args.output_dir)
+  todo, skipped = batch.SelectJobs(jobs, args.force)
+  color = _COLOR_MODES[args.color]
+  sys.stdout.write(batch.FormatPlan(pairing, jobs, skipped, color))
+  if not jobs:
+    return 1
+  if args.dry_run or not todo:
+    return 0
+  options = batch.Options(
+      cache_dir=args.cache_dir,
+      ffmpeg=args.ffmpeg,
+      ffprobe=args.ffprobe,
+      pre_input_args=tuple(pre_input_args),
+      c0=args.c0,
+      c1=args.c1,
+      right_audio=args.right_audio,
+      right_subtitles=[] if args.no_subtitles else args.right_subtitles,
+      fallback=args.fallback,
+      crossfade_s=args.crossfade_ms / 1000,
+      right_stretch=args.right_stretch,
+      min_match_s=args.min_match)
+  result = batch.Run(
+      todo,
+      options,
+      args.cpus,
+      args.memory_mb,
+      args.vram_mb,
+      progress=lambda name, status: _LOG.info('%s: %s', name, status),
+      skipped=skipped)
+  sys.stdout.write(batch.FormatSummary(result, color))
+  return 1 if result.failed else 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -156,6 +251,8 @@ def main(argv: Optional[List[str]] = None) -> int:
   logging.getLogger('video_auto_merge').setLevel(logging.INFO)
   pre_input_args = ([] if args.hwaccel == _NO_HWACCEL else
                     ['-hwaccel', args.hwaccel])
+  if args.command == 'batch':
+    return _RunBatch(args, pre_input_args)
   alignment = align.AlignVideos(args.left,
                                 args.right,
                                 args.cache_dir,

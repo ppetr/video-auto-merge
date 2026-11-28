@@ -24,6 +24,7 @@ authors = [{ name="Petr P." }]
 dependencies = [
     "numpy>=2.5",
     "jax",
+    "termcolor>=3.3",
 ]
 readme = "README.md"
 requires-python = ">=3.9"
