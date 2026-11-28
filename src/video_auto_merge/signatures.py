@@ -82,7 +82,7 @@ async def GenerateSignature(
   os.close(fd)
   tmp_path = pathlib.Path(tmp_name)
   try:
-    cmd = [str(ffmpeg_path), '-loglevel', 'warning']
+    cmd = [str(ffmpeg_path), '-loglevel', 'error']
     cmd += pre_input_args
     cmd += ['-i', str(input_path)]
     cmd += args
